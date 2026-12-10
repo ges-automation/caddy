@@ -27,10 +27,10 @@
 #       Create development artifacts from an upstream Caddy ref.
 #
 #   make image-push
-#       Publish the canonical image to GHCR.
+#       Publish the canonical image to GHCR with a version-and-commit tag.
 #
 #   make release
-#       Publish canonical binary packages to a GitHub Release.
+#       Publish canonical binary packages under the same tag on GitHub.
 #
 #   make clean
 #       Remove dist/, local images belonging to this build workflow, and
@@ -106,9 +106,9 @@ help:
 		'  make image VERSION=<ref> [ARCH=amd64|arm64]' \
 		'' \
 		'External publication targets:' \
-		'  make image-push           Push the canonical image to GHCR' \
+		'  make image-push           Push the image to GHCR using <version>-<shortsha>' \
 		'  make release [OS=linux|windows] [ARCH=amd64|arm64]' \
-		'                             Publish packages to a GitHub Release' \
+		'                             Publish packages using <version>-<shortsha>' \
 		'' \
 		'Housekeeping:' \
 		'  make clean                Remove dist/, local Caddy images, and build cache' \

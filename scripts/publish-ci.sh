@@ -11,8 +11,8 @@ REPO_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 read_caddy_release
 
 repo="${GITHUB_REPOSITORY:?}"
-short_commit="${GITHUB_SHA:0:7}"
-tag="$CADDY_VERSION-$short_commit"
+set_caddy_release_tag "${GITHUB_SHA:?}"
+tag="$CADDY_RELEASE_TAG"
 image="ghcr.io/${repo,,}"
 versioned_image="docker://$image:$tag"
 archive="caddy-$CADDY_VERSION-linux-multiarch.oci.tar"
@@ -43,7 +43,7 @@ if release="$(gh release view "$tag" --repo "$repo" --json isDraft,targetCommiti
     fi
 else
     gh release create "$tag" "${packages[@]}" "$work_dir/SHA256SUMS" --repo "$repo" \
-        --target "$GITHUB_SHA" --draft --title "Caddy $CADDY_VERSION ($short_commit)" --notes "$notes"
+        --target "$GITHUB_SHA" --draft --title "Caddy $CADDY_VERSION ($CADDY_SHORT_COMMIT)" --notes "$notes"
     draft=true
 fi
 

@@ -2,7 +2,7 @@
 # SPDX-FileContributor: Andrew J. Moore
 # SPDX-License-Identifier: 0BSD
 
-# Shared by build.sh and publish.sh so both use the Dockerfile's release pin.
+# Use the Dockerfile's release pin for builds and publication.
 read_caddy_release() {
     CADDY_VERSION="$(sed -n 's/^ARG CADDY_RELEASE=//p' "$REPO_DIR/Dockerfile")"
     if ! printf '%s\n' "$CADDY_VERSION" | grep -Exq '[0-9]+\.[0-9]+\.[0-9]+' ||
@@ -10,4 +10,9 @@ read_caddy_release() {
         echo "Error: expected exactly one stable CADDY_RELEASE in Dockerfile." >&2
         return 1
     fi
+}
+
+set_caddy_release_tag() {
+    CADDY_SHORT_COMMIT="$(printf '%.7s' "$1")"
+    CADDY_RELEASE_TAG="$CADDY_VERSION-$CADDY_SHORT_COMMIT"
 }
