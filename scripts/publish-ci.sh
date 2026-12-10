@@ -41,8 +41,14 @@ if release="$(gh release view "$tag" --repo "$repo" --json isDraft,targetCommiti
         gh release upload "$tag" "${packages[@]}" "$work_dir/SHA256SUMS" --repo "$repo" --clobber
     fi
 else
+    release_title="Caddy $CADDY_VERSION"
+    published_titles="$(gh api --paginate "repos/$repo/releases?per_page=100" \
+        --jq '.[] | select(.draft == false) | .name')"
+    if grep -Fxq "$release_title" <<< "$published_titles"; then
+        release_title+=" (${GITHUB_SHA:0:7})"
+    fi
     gh release create "$tag" "${packages[@]}" "$work_dir/SHA256SUMS" --repo "$repo" \
-        --target "$GITHUB_SHA" --draft --title "GES Caddy $tag" --notes "$notes"
+        --target "$GITHUB_SHA" --draft --title "$release_title" --notes "$notes"
     draft=true
 fi
 

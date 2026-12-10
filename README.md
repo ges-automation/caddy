@@ -83,7 +83,7 @@ Artifact version:  2.11.9
 
 Each successful run uploads a `caddy-artifacts` bundle with the multi-platform OCI image archive, all three standalone binary archives, and `SHA256SUMS`. The job also runs the Linux AMD64 binary and prints the installed modules. Download the bundle from **Artifacts** on the run summary. It is retained for seven days.
 
-When the build inputs change on `main`, **Publish Caddy artifacts** verifies the downloaded checksums, pushes the exact OCI image to GHCR, and attaches the three standalone packages and their checksums to a GitHub Release. The release and versioned image use `r<workflow run number>` so a plugin update can ship separately from a Caddy update. The newest release also updates the GHCR `latest` tag. Pull requests and manually dispatched runs produce build artifacts only.
+When the build inputs change on `main`, **Publish Caddy artifacts** verifies the downloaded checksums, pushes the exact OCI image to GHCR, and attaches the three standalone packages and their checksums to a GitHub Release. The release title uses the upstream version, for example `Caddy 2.11.9`. If that title is already in use, the workflow appends the short commit SHA. The release and versioned image use `r<workflow run number>` so a plugin update can ship separately from a Caddy update. The newest release also updates the GHCR `latest` tag. Pull requests and manually dispatched runs produce build artifacts only.
 
 ### GitHub setup
 
