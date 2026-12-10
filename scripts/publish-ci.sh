@@ -11,7 +11,8 @@ REPO_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 read_caddy_release
 
 repo="${GITHUB_REPOSITORY:?}"
-tag="r${GITHUB_RUN_NUMBER:?}"
+short_commit="${GITHUB_SHA:0:7}"
+tag="$CADDY_VERSION-$short_commit"
 image="ghcr.io/${repo,,}"
 versioned_image="docker://$image:$tag"
 archive="caddy-$CADDY_VERSION-linux-multiarch.oci.tar"
@@ -42,7 +43,7 @@ if release="$(gh release view "$tag" --repo "$repo" --json isDraft,targetCommiti
     fi
 else
     gh release create "$tag" "${packages[@]}" "$work_dir/SHA256SUMS" --repo "$repo" \
-        --target "$GITHUB_SHA" --draft --title "Caddy $CADDY_VERSION (${GITHUB_SHA:0:7})" --notes "$notes"
+        --target "$GITHUB_SHA" --draft --title "Caddy $CADDY_VERSION ($short_commit)" --notes "$notes"
     draft=true
 fi
 
@@ -66,21 +67,30 @@ if [ "$actual_digest" != "$expected_digest" ]; then
 fi
 
 # An older workflow rerun can publish its version without moving latest back.
-newest_published="$(gh api --paginate "repos/$repo/releases?per_page=100" \
-    --jq '.[] | select(.draft == false) | .tag_name' \
-    | sed -n 's/^r\([0-9][0-9]*\)$/\1/p' | sort -n | tail -n 1)"
 promote=true
-if [ "${newest_published:-0}" -gt "$GITHUB_RUN_NUMBER" ]; then
-    promote=false
-fi
-if [ "$draft" = true ]; then
-    gh release edit "$tag" --repo "$repo" --draft=false --latest="$promote"
+if latest_tag="$(gh release view --repo "$repo" --json tagName --jq .tagName 2> "$work_dir/latest-error")"; then
+    relation="$(gh api "repos/$repo/compare/$GITHUB_SHA...$latest_tag" --jq .status)"
+    case "$relation" in
+        identical|behind) ;;
+        ahead|diverged) promote=false ;;
+        *)
+            echo "Could not determine the release order for $tag and $latest_tag." >&2
+            exit 1
+            ;;
+    esac
+elif ! grep -Fxq 'release not found' "$work_dir/latest-error"; then
+    cat "$work_dir/latest-error" >&2
+    exit 1
 fi
 if [ "$promote" = true ]; then
+    # Publish from the verified archive in case the registry has not indexed the new digest yet.
     skopeo copy --all --preserve-digests --retry-times 3 --authfile "$auth_file" \
-        --digestfile "$work_dir/latest-digest" "docker://$image@$actual_digest" "docker://$image:latest"
+        --digestfile "$work_dir/latest-digest" "oci-archive:$archive" "docker://$image:latest"
     if [ "$(cat "$work_dir/latest-digest")" != "$actual_digest" ]; then
         echo "The latest image tag does not match $tag." >&2
         exit 1
     fi
+fi
+if [ "$draft" = true ]; then
+    gh release edit "$tag" --repo "$repo" --draft=false --latest="$promote"
 fi
