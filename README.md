@@ -4,7 +4,7 @@ Custom [Caddy](https://caddyserver.com/) builds used by GES Automation Technolog
 
 This repository does **not** fork or vendor the Caddy source tree. Instead, it defines a repeatable build and publication workflow around upstream Caddy using `xcaddy` and the GES standard plugin set.
 
-The build host compiles Caddy once, produces reusable multi-platform container images and standalone binaries, and publishes those artifacts for deployment elsewhere.
+Docker Buildx compiles Caddy for each target platform and produces a reusable multi-platform container image and standalone binaries. GitHub Actions publishes successful builds from `main` when the build inputs change.
 
 ## Included modules
 
@@ -65,17 +65,31 @@ Both `linux/amd64` and `linux/arm64` are contained in the same multi-platform im
 
 ## Stable version selection
 
-Stable builds automatically discover the latest normal upstream Caddy release.
+The [Dockerfile](Dockerfile) pins the upstream Caddy release and all six Go modules. `CADDY_RELEASE` selects the Caddy source tag. `CADDY_BASE` selects the official builder and runtime minor-series tags so the build can pick up a Caddy patch release as soon as its source is available. Stable publication reads the source pin to select the local artifacts.
 
-The upstream release tag is then resolved to its exact Git commit before compilation. This provides an immutable compiler input and allows release and development builds of the same Caddy source to share BuildKit cache.
+The build records the upstream commit for image metadata and checks the versions compiled into each binary. The Cloudflare IP module currently uses a Go pseudo-version because it has no tagged Go module release.
 
 For example:
 
 ```text
-Upstream release:  v2.11.4
-Resolved commit:   e2eee6a...
-Artifact version:  2.11.4
+Upstream release:  v2.11.9
+Resolved commit:   0d98cae...
+Artifact version:  2.11.9
 ```
+
+## Dependency updates and CI
+
+[Renovate](https://github.com/apps/renovate) checks the Caddy source and plugin versions through Go modules and tracks the official base images separately. It opens pull requests and enables GitHub auto-merge for Caddy, plugin, and base image updates. GitHub merges them after the required build check passes. Review GitHub Actions dependency updates manually.
+
+Each successful run uploads a `caddy-artifacts` bundle with the multi-platform OCI image archive, all three standalone binary archives, and `SHA256SUMS`. The job also runs the Linux AMD64 binary and prints the installed modules. Download the bundle from **Artifacts** on the run summary. It is retained for seven days.
+
+When the build inputs change on `main`, **Publish Caddy artifacts** verifies the downloaded checksums, pushes the exact OCI image to GHCR, and attaches the three standalone packages and their checksums to a GitHub Release. The release and versioned image use `r<workflow run number>` so a plugin update can ship separately from a Caddy update. The newest release also updates the GHCR `latest` tag. Pull requests and manually dispatched runs produce build artifacts only.
+
+### GitHub setup
+
+1. In **Settings → General**, enable **Allow auto-merge**. In **Settings → Rules → Rulesets**, require **Build and verify artifacts** on pull requests to `main`. When installing this workflow for the first time, wait for the setup pull request to pass that check before merging it.
+2. In the existing Caddy package's **Package settings → Manage Actions access**, give `ges-automation/caddy` **Write** access if it is missing. The publish job authenticates with GitHub's temporary workflow token.
+3. Install the [Mend Renovate GitHub App](https://github.com/apps/renovate) for the GES Automation organization. Under **Only select repositories**, choose `caddy`. If the app is already installed, add `caddy` to its existing repository access. An organization owner may need to approve the installation. The first Renovate update appears under **Pull requests** when an eligible update is available. The **Dependency Dashboard** is available when repository Issues are enabled.
 
 ## Development builds
 
@@ -94,7 +108,7 @@ make package VERSION=master
 make package VERSION=master OS=linux ARCH=arm64
 ```
 
-Development artifacts use the requested ref as their visible version identifier, normalized for safe Docker and filename use, with `-dev` appended.
+Development builds use the requested Caddy ref and the same plugin and base image settings as stable builds. The requested ref becomes the artifact version, normalized for safe Docker and filename use, with `-dev` appended.
 
 Examples:
 
@@ -127,7 +141,6 @@ The build host requires:
 - Git
 - Docker Engine
 - Docker Buildx
-- `curl`
 - `make`
 - `tar`
 - `zip`
@@ -142,7 +155,7 @@ On Debian:
 
 ```bash
 apt update
-apt install -y git curl make tar zip skopeo gh
+apt install -y git make tar zip skopeo gh
 ```
 
 Docker and the 1Password CLI are installed separately.
@@ -259,7 +272,7 @@ make image VERSION=master
 make image VERSION=master ARCH=arm64
 ```
 
-### External publication
+### Manual publication
 
 Push the already-built canonical image to GHCR:
 
@@ -391,7 +404,7 @@ Specific platform:
   --arch arm64
 ```
 
-## Publication safeguards
+## Manual publication safeguards
 
 Stable publication requires a clean Git working tree.
 
@@ -405,7 +418,7 @@ Existing GitHub Releases may have matching binary assets replaced after the norm
 
 This supports intentionally republishing the same upstream Caddy version when the GES plugin set changes.
 
-## GHCR publication
+## Manual GHCR publication
 
 Container publication uses the already-built OCI archive.
 
@@ -425,7 +438,7 @@ ghcr.io/ges-automation/caddy:latest
 
 The publication script verifies that both tags resolve to the same top-level manifest digest.
 
-## GitHub Release publication
+## Manual GitHub Release publication
 
 Standalone binary packages are published to:
 
@@ -463,12 +476,15 @@ The builder itself runs on the build host architecture.
 
 This allows Linux ARM64 and Windows AMD64 artifacts to be produced from an AMD64 Linux build host without a native Go installation or target-platform build machine.
 
-Because both stable and development builds resolve Caddy to an exact upstream commit, BuildKit can reuse expensive `xcaddy` compilation layers when the source and plugin set have not changed.
+BuildKit can reuse compilation layers between stable binary and image builds for the same target platform.
 
 ## Repository layout
 
 ```text
 .
+├── .github/
+│   ├── renovate.json
+│   └── workflows/build.yml
 ├── Dockerfile
 ├── Makefile
 ├── README.md
@@ -476,6 +492,8 @@ Because both stable and development builds resolve Caddy to an exact upstream co
 ├── .gitignore
 └── scripts/
     ├── build.sh
+    ├── caddy-release.sh
+    ├── publish-ci.sh
     └── publish.sh
 ```
 
