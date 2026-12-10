@@ -2,14 +2,23 @@ name: Build Caddy artifacts
 
 on:
   pull_request:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/build.yml
+      - Dockerfile
+      - Makefile
+      - scripts/build.sh
+      - scripts/caddy-release.sh
+      - scripts/publish-ci.sh
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: caddy-build-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: caddy-build-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
@@ -46,3 +55,33 @@ jobs:
           path: dist/
           if-no-files-found: error
           retention-days: 7
+
+  publish:
+    name: Publish Caddy artifacts
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the verified build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: caddy-artifacts
+          path: dist
+
+      - name: Install Skopeo
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes skopeo
+
+      - name: Publish the image and GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/publish-ci.sh

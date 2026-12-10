@@ -5,6 +5,7 @@
     "enabled": true
   },
   "automerge": false,
+  "platformAutomerge": true,
   "customManagers": [
     {
       "customType": "regex",
@@ -35,7 +36,13 @@
     {
       "matchDatasources": ["docker"],
       "matchPackageNames": ["docker.io/library/caddy"],
-      "allowedVersions": "/^\\d+\\.\\d+$/"
+      "allowedVersions": "/^\\d+\\.\\d+$/",
+      "automerge": true
+    },
+    {
+      "matchDatasources": ["go"],
+      "matchManagers": ["custom.regex"],
+      "automerge": true
     },
     {
       "matchDatasources": ["go"],

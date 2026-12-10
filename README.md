@@ -4,7 +4,7 @@ Custom [Caddy](https://caddyserver.com/) builds used by GES Automation Technolog
 
 This repository does **not** fork or vendor the Caddy source tree. Instead, it defines a repeatable build and publication workflow around upstream Caddy using `xcaddy` and the GES standard plugin set.
 
-Docker Buildx compiles Caddy for each target platform and produces a reusable multi-platform container image and standalone binaries. Publication is a separate, manual step.
+Docker Buildx compiles Caddy for each target platform and produces a reusable multi-platform container image and standalone binaries. GitHub Actions publishes successful builds from `main` when the build inputs change.
 
 ## Included modules
 
@@ -79,18 +79,17 @@ Artifact version:  2.11.9
 
 ## Dependency updates and CI
 
-[Renovate](https://github.com/apps/renovate) checks the Caddy source and plugin versions through Go modules and tracks the official base images separately. It opens pull requests for proposed changes to the pinned versions. The **Build Caddy artifacts** workflow runs on pull requests and can also be started from the **Actions** tab.
+[Renovate](https://github.com/apps/renovate) checks the Caddy source and plugin versions through Go modules and tracks the official base images separately. It opens pull requests and enables GitHub auto-merge for Caddy, plugin, and base image updates. GitHub merges them after the required build check passes. Review GitHub Actions dependency updates manually.
 
 Each successful run uploads a `caddy-artifacts` bundle with the multi-platform OCI image archive, all three standalone binary archives, and `SHA256SUMS`. The job also runs the Linux AMD64 binary and prints the installed modules. Download the bundle from **Artifacts** on the run summary. It is retained for seven days.
 
+When the build inputs change on `main`, **Publish Caddy artifacts** verifies the downloaded checksums, pushes the exact OCI image to GHCR, and attaches the three standalone packages and their checksums to a GitHub Release. The release and versioned image use `r<workflow run number>` so a plugin update can ship separately from a Caddy update. The newest release also updates the GHCR `latest` tag. Pull requests and manually dispatched runs produce build artifacts only.
+
 ### GitHub setup
 
-1. In **Settings → Actions → General**, confirm that GitHub Actions can run the workflow and use `actions/checkout`, `docker/setup-buildx-action`, and `actions/upload-artifact`.
-2. Open a setup pull request and confirm that **Build and verify artifacts** passes. Merge the setup pull request into `main`.
-3. Install the [Mend Renovate GitHub App](https://github.com/apps/renovate) for the GES Automation organization. Under **Only select repositories**, choose `caddy`. If the app is already installed, add `caddy` to its existing repository access. An organization owner may need to approve the installation.
-4. In **Settings → Rules → Rulesets**, add **Build and verify artifacts** as a required status check on `main` once it has run. The first Renovate update appears under **Pull requests** when an eligible update is available. The **Dependency Dashboard** issue reports what Renovate tracks.
-
-Review and merge updates manually. To publish, build from an up-to-date checkout of `main` and use the manual publication targets below. The workflow needs no publishing credentials.
+1. In **Settings → General**, enable **Allow auto-merge**. In **Settings → Rules → Rulesets**, require **Build and verify artifacts** on pull requests to `main`. When installing this workflow for the first time, wait for the setup pull request to pass that check before merging it.
+2. In the existing Caddy package's **Package settings → Manage Actions access**, give `ges-automation/caddy` **Write** access if it is missing. The publish job authenticates with GitHub's temporary workflow token.
+3. Install the [Mend Renovate GitHub App](https://github.com/apps/renovate) for the GES Automation organization. Under **Only select repositories**, choose `caddy`. If the app is already installed, add `caddy` to its existing repository access. An organization owner may need to approve the installation. The first Renovate update appears under **Pull requests** when an eligible update is available. The **Dependency Dashboard** is available when repository Issues are enabled.
 
 ## Development builds
 
@@ -273,7 +272,7 @@ make image VERSION=master
 make image VERSION=master ARCH=arm64
 ```
 
-### External publication
+### Manual publication
 
 Push the already-built canonical image to GHCR:
 
@@ -405,7 +404,7 @@ Specific platform:
   --arch arm64
 ```
 
-## Publication safeguards
+## Manual publication safeguards
 
 Stable publication requires a clean Git working tree.
 
@@ -419,7 +418,7 @@ Existing GitHub Releases may have matching binary assets replaced after the norm
 
 This supports intentionally republishing the same upstream Caddy version when the GES plugin set changes.
 
-## GHCR publication
+## Manual GHCR publication
 
 Container publication uses the already-built OCI archive.
 
@@ -439,7 +438,7 @@ ghcr.io/ges-automation/caddy:latest
 
 The publication script verifies that both tags resolve to the same top-level manifest digest.
 
-## GitHub Release publication
+## Manual GitHub Release publication
 
 Standalone binary packages are published to:
 
@@ -494,6 +493,7 @@ BuildKit can reuse compilation layers between stable binary and image builds for
 └── scripts/
     ├── build.sh
     ├── caddy-release.sh
+    ├── publish-ci.sh
     └── publish.sh
 ```
 
