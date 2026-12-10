@@ -1,0 +1,48 @@
+name: Build Caddy artifacts
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: caddy-build-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build and verify artifacts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build the OCI image and standalone packages
+        run: make package image
+
+      - name: Smoke-test the Linux AMD64 binary
+        shell: bash
+        run: |
+          tar -xzf dist/caddy-*-linux-amd64.tar.gz -C "$RUNNER_TEMP" caddy
+          "$RUNNER_TEMP/caddy" version
+          "$RUNNER_TEMP/caddy" list-modules --skip-standard --packages
+
+      - name: Generate checksums
+        working-directory: dist
+        run: sha256sum *.tar.gz *.zip *.oci.tar > SHA256SUMS
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: caddy-artifacts
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7

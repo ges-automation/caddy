@@ -6,14 +6,14 @@
 # =============================================================================
 # Script:       scripts/build.sh
 # Author:       Andrew J. Moore
-# Revised:      2026-09-21
-# Revision:     r6
+# Revised:      2026-12-10
+# Revision:     r7
 # Source:       https://github.com/ges-automation/caddy
 #
 # Purpose:
 #   Builds canonical or development Caddy container images and standalone
-#   executable packages through Docker Buildx. Stable builds resolve the latest
-#   upstream Caddy release; development builds resolve a requested upstream ref.
+#   executable packages through Docker Buildx. Stable builds use the Dockerfile
+#   release pin; development builds resolve a requested upstream ref.
 #
 # Comments:
 #   Stable builds require a clean repository and export a multi-platform OCI
@@ -25,9 +25,8 @@
 #   POSIX shell and standard utilities - Script execution and artifact handling.
 #   Git - Repository metadata and upstream Caddy ref resolution.
 #   Docker Engine with Buildx - Containerized compilation and image creation.
-#   curl - Latest stable Caddy release discovery through the GitHub API.
 #   tar and zip - Standalone binary package creation.
-#   Debian/Ubuntu: apt install git curl make tar zip
+#   Debian/Ubuntu: apt install git make tar zip
 #   Docker: https://docs.docker.com/engine/install/
 #
 # Environment:
@@ -52,9 +51,9 @@ set -eu
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 REPO_DIR="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
 DIST_DIR="$REPO_DIR/dist"
+. "$SCRIPT_DIR/caddy-release.sh"
 
 CADDY_GIT_URL="https://github.com/caddyserver/caddy.git"
-CADDY_RELEASE_API="https://api.github.com/repos/caddyserver/caddy/releases/latest"
 SOURCE_URL="https://github.com/ges-automation/caddy"
 IMAGE_REPO="ghcr.io/ges-automation/caddy"
 LOCAL_IMAGE_REPO="caddy"
@@ -122,35 +121,6 @@ require_command() {
         echo "Error: required command not found: $1" >&2
         exit 1
     fi
-}
-
-discover_latest_stable() {
-    RELEASE_JSON="$(
-        curl -fsSL \
-            -H "Accept: application/vnd.github+json" \
-            -H "User-Agent: ges-automation-caddy-build" \
-            "$CADDY_RELEASE_API"
-    )"
-
-    RELEASE_TAG="$(
-        printf '%s\n' "$RELEASE_JSON" |
-            grep -o '"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"' |
-            head -n 1 |
-            sed 's/^.*"tag_name"[[:space:]]*:[[:space:]]*"//; s/"$//'
-    )"
-
-    if [ -z "$RELEASE_TAG" ]; then
-        echo "Error: unable to determine latest stable Caddy release." >&2
-        exit 1
-    fi
-
-    if ! printf '%s\n' "$RELEASE_TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
-        echo "Error: unexpected stable Caddy release tag: $RELEASE_TAG" >&2
-        exit 1
-    fi
-
-    CADDY_REF="$RELEASE_TAG"
-    CADDY_VERSION="${RELEASE_TAG#v}"
 }
 
 resolve_ref() {
@@ -246,17 +216,13 @@ require_clean_release_tree() {
 }
 
 prepare_release() {
-    echo "Checking latest stable Caddy release..."
-    discover_latest_stable
-
-    echo "Resolving stable Caddy tag to exact upstream commit..."
-    resolve_ref "$CADDY_REF"
-
     BUILD_VERSION="$CADDY_VERSION"
-    BUILD_CADDY_REF="$CADDY_REF"
+    BUILD_CADDY_REF="v$CADDY_VERSION"
+    echo "Resolving pinned upstream Caddy tag $BUILD_CADDY_REF..."
+    resolve_ref "$BUILD_CADDY_REF"
     BUILD_CADDY_COMMIT="$CADDY_COMMIT"
     BUILD_CADDY_COMMIT_SHORT="$CADDY_COMMIT_SHORT"
-    TOOLCHAIN_VERSION="$CADDY_VERSION"
+    BUILD_SOURCE_OVERRIDE=""
 }
 
 prepare_dev() {
@@ -276,9 +242,7 @@ prepare_dev() {
     BUILD_CADDY_COMMIT="$CADDY_COMMIT"
     BUILD_CADDY_COMMIT_SHORT="$CADDY_COMMIT_SHORT"
 
-    echo "Checking latest stable Caddy release for builder/runtime base..."
-    discover_latest_stable
-    TOOLCHAIN_VERSION="$CADDY_VERSION"
+    BUILD_SOURCE_OVERRIDE="$CADDY_COMMIT"
 }
 
 build_release_image() {
@@ -303,9 +267,7 @@ build_release_image() {
     docker buildx build \
         --target image \
         --platform "linux/amd64,linux/arm64" \
-        --build-arg "CADDY_REF=$BUILD_CADDY_COMMIT" \
-        --build-arg "CADDY_BUILDER_VERSION=$TOOLCHAIN_VERSION" \
-        --build-arg "CADDY_RUNTIME_VERSION=$TOOLCHAIN_VERSION" \
+        --build-arg "CADDY_REF=$BUILD_SOURCE_OVERRIDE" \
         --label "org.opencontainers.image.title=GES Caddy" \
         --label "org.opencontainers.image.description=Custom Caddy build with the GES standard plugin set" \
         --label "org.opencontainers.image.source=$SOURCE_URL" \
@@ -340,7 +302,7 @@ build_dev_image() {
     echo "  Resolved SHA:  $BUILD_CADDY_COMMIT_SHORT"
     echo "  Platforms:     $PLATFORMS"
     echo "  Local image:   $LOCAL_IMAGE"
-    echo "  Base version:  $TOOLCHAIN_VERSION"
+    echo "  Base version:  $CADDY_VERSION"
     echo "  Git branch:    $GIT_BRANCH"
     echo "  Git commit:    $GIT_SHORT"
 
@@ -354,9 +316,7 @@ build_dev_image() {
     docker buildx build \
         --target image \
         --platform "$PLATFORMS" \
-        --build-arg "CADDY_REF=$BUILD_CADDY_COMMIT" \
-        --build-arg "CADDY_BUILDER_VERSION=$TOOLCHAIN_VERSION" \
-        --build-arg "CADDY_RUNTIME_VERSION=$TOOLCHAIN_VERSION" \
+        --build-arg "CADDY_REF=$BUILD_SOURCE_OVERRIDE" \
         --label "org.opencontainers.image.title=GES Caddy Development Build" \
         --label "org.opencontainers.image.description=Development Caddy build with the GES standard plugin set" \
         --label "org.opencontainers.image.source=$SOURCE_URL" \
@@ -415,7 +375,7 @@ build_binary_one() {
     echo "  Platform:      $BINARY_OS/$BINARY_ARCH"
     echo "  Archive:       $OUTPUT"
     echo "  Contents:      $INTERNAL_NAME"
-    echo "  Base version:  $TOOLCHAIN_VERSION"
+    echo "  Base version:  $CADDY_VERSION"
     echo "  Git branch:    $GIT_BRANCH"
     echo "  Git commit:    $GIT_SHORT"
 
@@ -431,9 +391,7 @@ build_binary_one() {
     docker buildx build \
         --target binary \
         --platform "$BINARY_OS/$BINARY_ARCH" \
-        --build-arg "CADDY_REF=$BUILD_CADDY_COMMIT" \
-        --build-arg "CADDY_BUILDER_VERSION=$TOOLCHAIN_VERSION" \
-        --build-arg "CADDY_RUNTIME_VERSION=$TOOLCHAIN_VERSION" \
+        --build-arg "CADDY_REF=$BUILD_SOURCE_OVERRIDE" \
         --output "type=local,dest=$TMP_DIR/export" \
         "$REPO_DIR"
 
@@ -604,7 +562,6 @@ fi
 
 require_command git
 require_command docker
-require_command curl
 require_command grep
 require_command sed
 require_command awk
@@ -628,6 +585,7 @@ fi
 
 mkdir -p "$DIST_DIR"
 git_metadata
+read_caddy_release
 
 # -----------------------------------------------------------------------------
 # Prepare source/version

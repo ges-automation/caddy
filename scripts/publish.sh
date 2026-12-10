@@ -6,8 +6,8 @@
 # =============================================================================
 # Script:       scripts/publish.sh
 # Author:       Andrew J. Moore
-# Revised:      2026-09-21
-# Revision:     r5
+# Revised:      2026-12-10
+# Revision:     r6
 # Source:       https://github.com/ges-automation/caddy
 #
 # Purpose:
@@ -24,11 +24,10 @@
 # Dependencies:
 #   POSIX shell and standard utilities - Script execution and artifact selection.
 #   Git - Repository state, ancestry, and remote-ref validation.
-#   curl - Latest stable Caddy release discovery through the GitHub API.
 #   1Password CLI (op) - Registry and GitHub credential retrieval.
 #   skopeo - OCI archive publication to GHCR for the image target.
 #   GitHub CLI (gh) - GitHub Release publication for the binary target.
-#   Debian/Ubuntu: apt install git curl skopeo gh
+#   Debian/Ubuntu: apt install git skopeo gh
 #   1Password CLI: https://developer.1password.com/docs/cli/get-started/
 #
 # Environment:
@@ -53,8 +52,7 @@ set -eu
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 REPO_DIR="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
 DIST_DIR="$REPO_DIR/dist"
-
-CADDY_RELEASE_API="https://api.github.com/repos/caddyserver/caddy/releases/latest"
+. "$SCRIPT_DIR/caddy-release.sh"
 
 IMAGE_REPO="ghcr.io/ges-automation/caddy"
 GITHUB_REPO="ges-automation/caddy"
@@ -110,34 +108,6 @@ ensure_op_session() {
     echo "Starting 1Password sign-in..."
     eval "$(op signin)"
     echo
-}
-
-discover_latest_stable() {
-    RELEASE_JSON="$(
-        curl -fsSL \
-            -H "Accept: application/vnd.github+json" \
-            -H "User-Agent: ges-automation-caddy-publish" \
-            "$CADDY_RELEASE_API"
-    )"
-
-    RELEASE_TAG="$(
-        printf '%s\n' "$RELEASE_JSON" |
-            grep -o '"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"' |
-            head -n 1 |
-            sed 's/^.*"tag_name"[[:space:]]*:[[:space:]]*"//; s/"$//'
-    )"
-
-    if [ -z "$RELEASE_TAG" ]; then
-        echo "Error: unable to determine latest stable Caddy release." >&2
-        exit 1
-    fi
-
-    if ! printf '%s\n' "$RELEASE_TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
-        echo "Error: unexpected stable Caddy release tag: $RELEASE_TAG" >&2
-        exit 1
-    fi
-
-    CADDY_VERSION="${RELEASE_TAG#v}"
 }
 
 git_metadata() {
@@ -556,10 +526,10 @@ fi
 # -----------------------------------------------------------------------------
 
 require_command git
-require_command curl
 require_command grep
 require_command sed
 require_command op
+read_caddy_release
 
 ensure_op_session
 
@@ -576,10 +546,6 @@ git_metadata
 require_clean_tree
 fetch_origin_refs
 warn_if_not_origin_main
-
-echo
-echo "Checking latest stable Caddy release..."
-discover_latest_stable
 
 # -----------------------------------------------------------------------------
 # Publish

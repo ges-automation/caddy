@@ -1,0 +1,38 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "enabledManagers": ["custom.regex", "github-actions"],
+  "dependencyDashboard": {
+    "enabled": true
+  },
+  "automerge": false,
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Track the Caddy release used for source, builder, and runtime",
+      "managerFilePatterns": ["Dockerfile"],
+      "matchStrings": ["(?:^|\\r?\\n)ARG CADDY_RELEASE=(?<currentValue>\\d+\\.\\d+\\.\\d+)"],
+      "depNameTemplate": "docker.io/library/caddy",
+      "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "Track the Go module versions passed to xcaddy",
+      "managerFilePatterns": ["Dockerfile"],
+      "matchStrings": ["(?:^|\\r?\\n)(?<depName>github\\.com/[^@\\s]+)@(?<currentValue>v[0-9][0-9A-Za-z.+-]*)"],
+      "datasourceTemplate": "go"
+    }
+  ],
+  "packageRules": [
+    {
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["docker.io/library/caddy"],
+      "allowedVersions": "/^\\d+\\.\\d+\\.\\d+$/"
+    },
+    {
+      "matchDatasources": ["go"],
+      "matchPackageNames": ["github.com/WeidiDeng/caddy-cloudflare-ip"],
+      "allowedVersions": "/^v\\d+\\.\\d+\\.\\d+(?:-(?:0\\.)?\\d{14}-[a-f0-9]{12})?$/",
+      "ignoreUnstable": false
+    }
+  ]
+}
