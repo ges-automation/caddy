@@ -7,7 +7,7 @@
 # Script:       scripts/build.sh
 # Author:       Andrew J. Moore
 # Revised:      2026-12-10
-# Revision:     r7
+# Revision:     r8
 # Source:       https://github.com/ges-automation/caddy
 #
 # Purpose:
@@ -302,7 +302,6 @@ build_dev_image() {
     echo "  Resolved SHA:  $BUILD_CADDY_COMMIT_SHORT"
     echo "  Platforms:     $PLATFORMS"
     echo "  Local image:   $LOCAL_IMAGE"
-    echo "  Base version:  $CADDY_VERSION"
     echo "  Git branch:    $GIT_BRANCH"
     echo "  Git commit:    $GIT_SHORT"
 
@@ -375,7 +374,6 @@ build_binary_one() {
     echo "  Platform:      $BINARY_OS/$BINARY_ARCH"
     echo "  Archive:       $OUTPUT"
     echo "  Contents:      $INTERNAL_NAME"
-    echo "  Base version:  $CADDY_VERSION"
     echo "  Git branch:    $GIT_BRANCH"
     echo "  Git commit:    $GIT_SHORT"
 

@@ -30,14 +30,6 @@ The workflow produces two artifact classes:
 
 The scripts are the implementation layer. The Makefile is the normal front-end.
 
-Current workflow revisions documented here:
-
-```text
-Makefile:           r5
-scripts/build.sh:   r7
-scripts/publish.sh: r6
-```
-
 ## Canonical release artifacts
 
 A stable release produces:
@@ -73,7 +65,7 @@ Both `linux/amd64` and `linux/arm64` are contained in the same multi-platform im
 
 ## Stable version selection
 
-The [Dockerfile](Dockerfile) pins the upstream Caddy release and all six Go modules. `CADDY_RELEASE` selects the matching official builder and runtime image tags and the Caddy source tag. Stable publication reads the same pin to select the local artifacts.
+The [Dockerfile](Dockerfile) pins the upstream Caddy release and all six Go modules. `CADDY_RELEASE` selects the Caddy source tag. `CADDY_BASE` selects the official builder and runtime minor-series tags so the build can pick up a Caddy patch release as soon as its source is available. Stable publication reads the source pin to select the local artifacts.
 
 The build records the upstream commit for image metadata and checks the versions compiled into each binary. The Cloudflare IP module currently uses a Go pseudo-version because it has no tagged Go module release.
 
@@ -87,7 +79,7 @@ Artifact version:  2.11.9
 
 ## Dependency updates and CI
 
-[Renovate](https://github.com/apps/renovate) checks the official Caddy image tags and Go module versions. It opens pull requests for proposed changes to the pinned versions. The **Build Caddy artifacts** workflow runs on pull requests and can also be started from the **Actions** tab.
+[Renovate](https://github.com/apps/renovate) checks the Caddy source and plugin versions through Go modules and tracks the official base images separately. It opens pull requests for proposed changes to the pinned versions. The **Build Caddy artifacts** workflow runs on pull requests and can also be started from the **Actions** tab.
 
 Each successful run uploads a `caddy-artifacts` bundle with the multi-platform OCI image archive, all three standalone binary archives, and `SHA256SUMS`. The job also runs the Linux AMD64 binary and prints the installed modules. Download the bundle from **Artifacts** on the run summary. It is retained for seven days.
 
@@ -117,7 +109,7 @@ make package VERSION=master
 make package VERSION=master OS=linux ARCH=arm64
 ```
 
-Development builds use the requested Caddy ref and the pinned plugins and base images. The requested ref becomes the artifact version, normalized for safe Docker and filename use, with `-dev` appended.
+Development builds use the requested Caddy ref and the same plugin and base image settings as stable builds. The requested ref becomes the artifact version, normalized for safe Docker and filename use, with `-dev` appended.
 
 Examples:
 

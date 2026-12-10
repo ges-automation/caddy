@@ -14,9 +14,9 @@
 #              and Linux container-image output stages for Docker Buildx.
 # ------------------------------------------------------------------------------------------
 #
-# CADDY_RELEASE selects the official builder and runtime image tags and the
-# default upstream Caddy source tag. CADDY_REF overrides the source for local
-# development builds.
+# CADDY_RELEASE selects the upstream source tag. CADDY_BASE selects the
+# official builder and runtime minor-series tags. CADDY_REF overrides the
+# source for local development builds.
 #
 # Build variables:
 #   - TARGETOS / TARGETARCH are supplied automatically by Docker Buildx.
@@ -25,12 +25,13 @@
 # cross-compile without executing the target-architecture binary.
 
 ARG CADDY_RELEASE=2.11.9
+ARG CADDY_BASE=2.11
 
 # -----------------------------------------------------------------------------
 # Cross-compilation stage
 # -----------------------------------------------------------------------------
 
-FROM --platform=$BUILDPLATFORM caddy:${CADDY_RELEASE}-builder AS builder
+FROM --platform=$BUILDPLATFORM caddy:${CADDY_BASE}-builder AS builder
 
 ARG CADDY_RELEASE
 ARG CADDY_REF
@@ -96,6 +97,6 @@ COPY --from=builder /out/caddy /caddy
 # No target-architecture RUN instructions are used, so QEMU is not required.
 # -----------------------------------------------------------------------------
 
-FROM caddy:${CADDY_RELEASE} AS image
+FROM caddy:${CADDY_BASE} AS image
 
 COPY --from=builder /out/caddy /usr/bin/caddy

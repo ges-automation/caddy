@@ -8,9 +8,18 @@
   "customManagers": [
     {
       "customType": "regex",
-      "description": "Track the Caddy release used for source, builder, and runtime",
+      "description": "Track the upstream Caddy source release",
       "managerFilePatterns": ["Dockerfile"],
       "matchStrings": ["(?:^|\\r?\\n)ARG CADDY_RELEASE=(?<currentValue>\\d+\\.\\d+\\.\\d+)"],
+      "depNameTemplate": "github.com/caddyserver/caddy/v2",
+      "datasourceTemplate": "go",
+      "extractVersionTemplate": "^v(?<version>\\d+\\.\\d+\\.\\d+)$"
+    },
+    {
+      "customType": "regex",
+      "description": "Track the official Caddy builder and runtime image series",
+      "managerFilePatterns": ["Dockerfile"],
+      "matchStrings": ["(?:^|\\r?\\n)ARG CADDY_BASE=(?<currentValue>\\d+\\.\\d+)"],
       "depNameTemplate": "docker.io/library/caddy",
       "datasourceTemplate": "docker"
     },
@@ -26,7 +35,7 @@
     {
       "matchDatasources": ["docker"],
       "matchPackageNames": ["docker.io/library/caddy"],
-      "allowedVersions": "/^\\d+\\.\\d+\\.\\d+$/"
+      "allowedVersions": "/^\\d+\\.\\d+$/"
     },
     {
       "matchDatasources": ["go"],
