@@ -245,9 +245,21 @@ prepare_dev() {
     BUILD_SOURCE_OVERRIDE="$CADDY_COMMIT"
 }
 
+record_release_artifact() (
+    ARTIFACT="$1"
+    METADATA_DIR="$DIST_DIR/.build"
+    mkdir -p "$METADATA_DIR"
+    METADATA="$(mktemp "$METADATA_DIR/${ARTIFACT##*/}.XXXXXX")"
+    trap 'rm -f "$METADATA"' EXIT
+    DIGEST="$(sha256sum < "$ARTIFACT")"
+    printf '%s %s\n' "$GIT_COMMIT" "${DIGEST%% *}" > "$METADATA"
+    mv -f "$METADATA" "$METADATA_DIR/${ARTIFACT##*/}"
+)
+
 build_release_image() {
     OUTPUT="$DIST_DIR/caddy-${BUILD_VERSION}-linux-multiarch.oci.tar"
-    VERSION_IMAGE="${IMAGE_REPO}:${BUILD_VERSION}"
+    set_caddy_release_tag "$GIT_COMMIT"
+    VERSION_IMAGE="${IMAGE_REPO}:$CADDY_RELEASE_TAG"
     BUILD_CREATED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
     rm -f "$OUTPUT"
@@ -280,6 +292,8 @@ build_release_image() {
         --tag "$VERSION_IMAGE" \
         --output "type=oci,dest=$OUTPUT" \
         "$REPO_DIR"
+
+    record_release_artifact "$OUTPUT"
 
     echo
     echo "Release image build complete:"
@@ -408,6 +422,9 @@ build_binary_one() {
         )
     else
         tar -C "$TMP_DIR/archive" -czf "$OUTPUT" "$INTERNAL_NAME"
+    fi
+    if [ "$MODE" = "release" ]; then
+        record_release_artifact "$OUTPUT"
     fi
 
     echo
@@ -590,6 +607,7 @@ read_caddy_release
 # -----------------------------------------------------------------------------
 
 if [ "$MODE" = "release" ]; then
+    require_command sha256sum
     require_clean_release_tree
     prepare_release
 else

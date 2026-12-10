@@ -1,561 +1,186 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # SPDX-FileCopyrightText: © 2026 GES Automation Technology, Inc.
 # SPDX-FileContributor: Andrew J. Moore
 # SPDX-License-Identifier: 0BSD
-#
-# =============================================================================
-# Script:       scripts/publish.sh
-# Author:       Andrew J. Moore
-# Revised:      2026-12-10
-# Revision:     r6
-# Source:       https://github.com/ges-automation/caddy
-#
-# Purpose:
-#   Publishes previously built canonical Caddy artifacts. Image publication
-#   pushes the versioned and latest tags to GHCR; binary publication creates or
-#   updates the corresponding GitHub Release assets.
-#
-# Comments:
-#   Publication never rebuilds artifacts. It requires a clean repository,
-#   refreshes origin refs, and warns before publishing a commit outside
-#   origin/main. Creating a new GitHub Release additionally requires the current
-#   commit to exist on a fetched origin branch or tag.
-#
-# Dependencies:
-#   POSIX shell and standard utilities - Script execution and artifact selection.
-#   Git - Repository state, ancestry, and remote-ref validation.
-#   1Password CLI (op) - Registry and GitHub credential retrieval.
-#   skopeo - OCI archive publication to GHCR for the image target.
-#   GitHub CLI (gh) - GitHub Release publication for the binary target.
-#   Debian/Ubuntu: apt install git skopeo gh
-#   1Password CLI: https://developer.1password.com/docs/cli/get-started/
-#
-# Environment:
-#   GHCR_PAT_OP_REF  - Required 1Password item for image publication; the item
-#                      must contain username and credential fields.
-#   GITHUB_PAT_OP_REF - Optional 1Password item for GitHub Release publication;
-#                       defaults to GHCR_PAT_OP_REF and must contain credential.
-#
-# Usage:
-#   ./scripts/publish.sh --target image
-#   ./scripts/publish.sh --target binary [--os <os> [--arch <arch>]]
-#
-# Arguments:
-#   --target <target> - Required publication type: image or binary.
-#   --os <os>         - Binary artifact operating system: linux or windows.
-#   --arch <arch>     - Binary artifact architecture: amd64 or arm64; requires --os.
-#   -h, --help        - Print detailed usage information and exit.
-# =============================================================================
 
-set -eu
+set -euo pipefail
 
-SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
-REPO_DIR="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
-DIST_DIR="$REPO_DIR/dist"
-. "$SCRIPT_DIR/caddy-release.sh"
-
-IMAGE_REPO="ghcr.io/ges-automation/caddy"
-GITHUB_REPO="ges-automation/caddy"
-GHCR_REGISTRY="ghcr.io"
-
-TARGET=""
-OS=""
-ARCH=""
+REPO_DIR="$(cd -- "$(dirname -- "$0")/.." && pwd)"
+. "$REPO_DIR/scripts/caddy-release.sh"
+repo=ges-automation/caddy
+image="ghcr.io/$repo"
 
 usage() {
     cat <<'EOF'
 Usage:
-  publish.sh --target image
-  publish.sh --target binary [--os <os> [--arch <arch>]]
+  ./scripts/publish.sh --target image
+  ./scripts/publish.sh --target binary [--os linux|windows [--arch amd64|arm64]]
 
-Targets:
-  image
-    Publish the existing multi-platform OCI archive to GHCR as <VERSION> and
-    latest.
-
-  binary
-    Publish standalone binary packages to GitHub Release v<VERSION>.
-
-    With no --os/--arch:
-      Publishes all canonical binary packages:
-        linux/amd64
-        linux/arm64
-        windows/amd64
-
-    --os linux:
-      Publishes both Linux packages unless --arch restricts it.
-
-    --os windows:
-      Publishes windows/amd64.
-
-This script publishes existing artifacts only. It never rebuilds them.
+Publish stable artifacts already built by make image or make package.
+Authenticate with skopeo login ghcr.io for images or gh auth login for releases.
 EOF
 }
 
-require_command() {
-    if ! command -v "$1" >/dev/null 2>&1; then
-        echo "Error: required command not found: $1" >&2
-        exit 1
-    fi
+fail() {
+    printf 'Error: %s\n' "$*" >&2
+    exit 1
 }
 
-ensure_op_session() {
-    if op whoami >/dev/null 2>&1; then
-        return
+verify_artifact() {
+    local artifact="$1" recorded_commit recorded_digest digest
+    local metadata=".build/$artifact"
+    if [[ ! -f "$artifact" || ! -f "$metadata" ]] ||
+        ! read -r recorded_commit recorded_digest < "$metadata" ||
+        [[ "$recorded_commit" != "$commit" ]]; then
+        fail "$artifact needs to be rebuilt at $commit before publishing."
     fi
-
-    echo "1Password CLI is not currently signed in."
-    echo "Starting 1Password sign-in..."
-    eval "$(op signin)"
-    echo
-}
-
-git_metadata() {
-    if ! git -C "$REPO_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-        echo "Error: $REPO_DIR is not a Git repository." >&2
-        exit 1
-    fi
-
-    GIT_COMMIT="$(git -C "$REPO_DIR" rev-parse HEAD)"
-    GIT_SHORT="$(git -C "$REPO_DIR" rev-parse --short=7 HEAD)"
-    GIT_BRANCH="$(git -C "$REPO_DIR" rev-parse --abbrev-ref HEAD)"
-
-    if [ "$GIT_BRANCH" = "HEAD" ]; then
-        GIT_BRANCH="detached"
-    fi
-}
-
-require_clean_tree() {
-    if [ -n "$(git -C "$REPO_DIR" status --porcelain)" ]; then
-        echo "Error: publication requires a clean Git working tree." >&2
-        echo
-        git -C "$REPO_DIR" status --short >&2
-        exit 1
-    fi
-}
-
-fetch_origin_refs() {
-    echo "Fetching origin refs..."
-    git -C "$REPO_DIR" fetch --quiet --prune --tags origin \
-        '+refs/heads/*:refs/remotes/origin/*'
-}
-
-head_in_origin_main() {
-    git -C "$REPO_DIR" merge-base --is-ancestor "$GIT_COMMIT" origin/main >/dev/null 2>&1
-}
-
-head_exists_on_origin() {
-    if git -C "$REPO_DIR" branch -r --contains "$GIT_COMMIT" |
-        grep -q '^[[:space:]]*origin/'; then
-        return 0
-    fi
-
-    if git -C "$REPO_DIR" tag --contains "$GIT_COMMIT" |
-        grep -q .; then
-        return 0
-    fi
-
-    return 1
-}
-
-warn_if_not_origin_main() {
-    if head_in_origin_main; then
-        return
-    fi
-
-    echo
-    echo "NOTICE: current commit is not contained in origin/main."
-    echo
-    echo "  Current branch: $GIT_BRANCH"
-    echo "  Current commit: $GIT_SHORT"
-    echo "  origin/main:    $(git -C "$REPO_DIR" rev-parse --short=7 origin/main)"
-    echo
-    echo "This may mean the current commit has not been pushed or merged."
-    printf "Continue publishing anyway? [y/N] "
-
-    read -r ANSWER
-    case "$ANSWER" in
-        y|Y|yes|YES|Yes)
-            ;;
-        *)
-            echo "Publication cancelled."
-            exit 1
-            ;;
-    esac
-}
-
-read_op_item_field() {
-    ITEM_REF="$1"
-    FIELD="$2"
-    LABEL="$3"
-
-    if [ -z "$ITEM_REF" ]; then
-        echo "Error: $LABEL is not set." >&2
-        exit 1
-    fi
-
-    VALUE="$(op read "${ITEM_REF}/${FIELD}")"
-
-    if [ -z "$VALUE" ]; then
-        echo "Error: 1Password returned an empty ${FIELD} field for $LABEL." >&2
-        exit 1
-    fi
-
-    printf '%s' "$VALUE"
-}
-
-github_item_ref() {
-    REF="${GITHUB_PAT_OP_REF:-${GHCR_PAT_OP_REF:-}}"
-
-    if [ -z "$REF" ]; then
-        echo "Error: GITHUB_PAT_OP_REF or GHCR_PAT_OP_REF is required for GitHub Release publication." >&2
-        exit 1
-    fi
-
-    printf '%s' "$REF"
-}
-
-binary_artifact_path() {
-    BINARY_OS="$1"
-    BINARY_ARCH="$2"
-
-    case "$BINARY_OS/$BINARY_ARCH" in
-        linux/amd64|linux/arm64)
-            printf '%s/caddy-%s-linux-%s.tar.gz' "$DIST_DIR" "$CADDY_VERSION" "$BINARY_ARCH"
-            ;;
-        windows/amd64)
-            printf '%s/caddy-%s-windows-amd64.zip' "$DIST_DIR" "$CADDY_VERSION"
-            ;;
-        *)
-            echo "Error: unsupported binary platform: $BINARY_OS/$BINARY_ARCH" >&2
-            exit 1
-            ;;
-    esac
-}
-
-append_binary_artifact() {
-    PATH_TO_ADD="$(binary_artifact_path "$1" "$2")"
-
-    if [ ! -f "$PATH_TO_ADD" ]; then
-        echo "Error: binary release artifact not found:" >&2
-        echo "  $PATH_TO_ADD" >&2
-        exit 1
-    fi
-
-    if [ -z "${BINARY_ARTIFACTS:-}" ]; then
-        BINARY_ARTIFACTS="$PATH_TO_ADD"
-    else
-        BINARY_ARTIFACTS="$BINARY_ARTIFACTS
-$PATH_TO_ADD"
-    fi
-}
-
-select_binary_artifacts() {
-    BINARY_ARTIFACTS=""
-
-    if [ -z "$OS" ]; then
-        append_binary_artifact linux amd64
-        append_binary_artifact linux arm64
-        append_binary_artifact windows amd64
-        return
-    fi
-
-    case "$OS" in
-        linux)
-            if [ -n "$ARCH" ]; then
-                append_binary_artifact linux "$ARCH"
-            else
-                append_binary_artifact linux amd64
-                append_binary_artifact linux arm64
-            fi
-            ;;
-        windows)
-            if [ -n "$ARCH" ] && [ "$ARCH" != "amd64" ]; then
-                echo "Error: Windows binary publication currently supports amd64 only." >&2
-                exit 1
-            fi
-            append_binary_artifact windows amd64
-            ;;
-    esac
+    digest="$(sha256sum < "$artifact")"
+    [[ "${digest%% *}" == "$recorded_digest" ]] ||
+        fail "$artifact has changed since it was built. Rebuild it before publishing."
 }
 
 publish_image() {
-    ARTIFACT="$DIST_DIR/caddy-${CADDY_VERSION}-linux-multiarch.oci.tar"
+    local archive="caddy-$CADDY_VERSION-linux-multiarch.oci.tar"
+    local source="oci-archive:$archive"
+    local destination="docker://$image:$CADDY_RELEASE_TAG"
+    local digest actual
 
-    if [ ! -f "$ARTIFACT" ]; then
-        echo "Error: release image artifact not found:" >&2
-        echo "  $ARTIFACT" >&2
-        echo >&2
-        echo "Build it first with:" >&2
-        echo "  ./scripts/build.sh --target image" >&2
+    verify_artifact "$archive"
+    digest="$(skopeo inspect --raw "$source" | skopeo manifest-digest /dev/stdin)"
+    if skopeo inspect --raw "$destination" > "$work_dir/manifest" 2> "$work_dir/inspect-error"; then
+        actual="$(skopeo manifest-digest "$work_dir/manifest")"
+    elif grep -Eqi 'manifest unknown|name unknown' "$work_dir/inspect-error"; then
+        skopeo copy --all --preserve-digests --retry-times 3 \
+            --digestfile "$work_dir/image-digest" "$source" "$destination"
+        actual="$(cat "$work_dir/image-digest")"
+    else
+        cat "$work_dir/inspect-error" >&2
         exit 1
     fi
+    [[ "$actual" == "$digest" ]] ||
+        fail "$image:$CADDY_RELEASE_TAG has a different digest. The versioned tag must be preserved."
 
-    if [ -z "${GHCR_PAT_OP_REF:-}" ]; then
-        echo "Error: GHCR_PAT_OP_REF is required to publish the image." >&2
-        exit 1
+    if [[ "$latest" == true ]]; then
+        skopeo copy --all --preserve-digests --retry-times 3 \
+            --digestfile "$work_dir/latest-digest" "$source" "docker://$image:latest"
+        [[ "$(cat "$work_dir/latest-digest")" == "$digest" ]] ||
+            fail "$image:latest has a different digest from $CADDY_RELEASE_TAG."
+        printf 'Published %s:latest (%s)\n' "$image" "$digest"
     fi
-
-    TMP_DIR="$(mktemp -d)"
-    AUTH_FILE="$TMP_DIR/auth.json"
-    VERSION_DIGEST_FILE="$TMP_DIR/version.digest"
-    LATEST_DIGEST_FILE="$TMP_DIR/latest.digest"
-
-    cleanup_tmp() {
-        rm -rf "$TMP_DIR"
-    }
-    trap cleanup_tmp EXIT INT TERM
-
-    GHCR_USERNAME="$(read_op_item_field "$GHCR_PAT_OP_REF" "username" "GHCR_PAT_OP_REF")"
-    GHCR_PAT="$(read_op_item_field "$GHCR_PAT_OP_REF" "credential" "GHCR_PAT_OP_REF")"
-
-    printf '%s' "$GHCR_PAT" |
-        skopeo login \
-            --authfile "$AUTH_FILE" \
-            --username "$GHCR_USERNAME" \
-            --password-stdin \
-            "$GHCR_REGISTRY" >/dev/null
-
-    unset GHCR_PAT
-
-    VERSION_IMAGE="${IMAGE_REPO}:${CADDY_VERSION}"
-    LATEST_IMAGE="${IMAGE_REPO}:latest"
-
-    echo
-    echo "Publishing release Linux image..."
-    echo "  Artifact:       $ARTIFACT"
-    echo "  Version tag:    $VERSION_IMAGE"
-    echo "  Latest tag:     $LATEST_IMAGE"
-    echo "  Git branch:     $GIT_BRANCH"
-    echo "  Git commit:     $GIT_SHORT"
-    echo
-
-    skopeo copy \
-        --all \
-        --preserve-digests \
-        --authfile "$AUTH_FILE" \
-        --digestfile "$VERSION_DIGEST_FILE" \
-        "oci-archive:$ARTIFACT" \
-        "docker://$VERSION_IMAGE"
-
-    VERSION_DIGEST="$(cat "$VERSION_DIGEST_FILE")"
-
-    echo
-    echo "Promoting version image to latest..."
-    echo
-
-    skopeo copy \
-        --all \
-        --preserve-digests \
-        --authfile "$AUTH_FILE" \
-        --digestfile "$LATEST_DIGEST_FILE" \
-        "docker://$VERSION_IMAGE" \
-        "docker://$LATEST_IMAGE"
-
-    LATEST_DIGEST="$(cat "$LATEST_DIGEST_FILE")"
-
-    if [ "$VERSION_DIGEST" != "$LATEST_DIGEST" ]; then
-        echo "Error: version and latest manifest digests differ after publication." >&2
-        echo "  Version: $VERSION_DIGEST" >&2
-        echo "  Latest:  $LATEST_DIGEST" >&2
-        exit 1
-    fi
-
-    echo
-    echo "Release image publication complete:"
-    echo "  $VERSION_IMAGE"
-    echo "  $LATEST_IMAGE"
-    echo "  Digest: $VERSION_DIGEST"
+    printf 'Published %s:%s (%s)\n' "$image" "$CADDY_RELEASE_TAG" "$digest"
 }
 
 publish_binaries() {
-    select_binary_artifacts
+    local artifact draft refs tagged_commit assets existing_digest digest
+    local -a missing=()
 
-    ITEM_REF="$(github_item_ref)"
-    GITHUB_PAT="$(read_op_item_field "$ITEM_REF" "credential" "GitHub PAT 1Password item")"
-    RELEASE_TAG="v${CADDY_VERSION}"
+    for artifact in "${packages[@]}"; do
+        verify_artifact "$artifact"
+    done
+    # Inspect both the direct ref and the peeled ref for annotated tags.
+    refs="$(git ls-remote --tags origin "refs/tags/$CADDY_RELEASE_TAG" "refs/tags/$CADDY_RELEASE_TAG^{}")"
+    tagged_commit="$(awk '/\^\{\}$/ { peeled = $1 } NR == 1 { direct = $1 }
+        END { print (peeled ? peeled : direct) }' <<< "$refs")"
+    [[ -z "$tagged_commit" || "$tagged_commit" == "$commit" ]] ||
+        fail "Git tag $CADDY_RELEASE_TAG already points to a different commit."
 
-    RELEASE_EXISTS=0
-    if GH_TOKEN="$GITHUB_PAT" gh release view "$RELEASE_TAG" \
-        --repo "$GITHUB_REPO" >/dev/null 2>&1; then
-        RELEASE_EXISTS=1
-    fi
-
-    if [ "$RELEASE_EXISTS" -eq 0 ] && ! head_exists_on_origin; then
-        echo "Error: cannot create GitHub Release $RELEASE_TAG because the current" >&2
-        echo "commit is not present on any fetched origin branch or tag." >&2
-        echo >&2
-        echo "  Current branch: $GIT_BRANCH" >&2
-        echo "  Current commit: $GIT_SHORT" >&2
-        echo >&2
-        echo "Push the commit to GitHub, then retry." >&2
+    if draft="$(gh release view "$CADDY_RELEASE_TAG" --repo "$repo" --json isDraft --jq .isDraft \
+        2> "$work_dir/release-error")"; then
+        [[ "$draft" == false ]] || fail "Release $CADDY_RELEASE_TAG is still a draft."
+        [[ "$tagged_commit" == "$commit" ]] || fail "Could not verify the tag for release $CADDY_RELEASE_TAG."
+        assets="$(gh api "repos/$repo/releases/tags/$CADDY_RELEASE_TAG" \
+            --jq '.assets[] | [.name, (.digest // "unknown")] | @tsv')"
+        for artifact in "${packages[@]}"; do
+            existing_digest="$(awk -F '\t' -v name="$artifact" '$1 == name { print $2 }' <<< "$assets")"
+            if [[ -z "$existing_digest" ]]; then
+                missing+=("$artifact")
+            else
+                digest="$(sha256sum < "$artifact")"
+                [[ "$existing_digest" == "sha256:${digest%% *}" ]] ||
+                    fail "$artifact differs from the existing release asset or its digest is unavailable."
+            fi
+        done
+        if (( ${#missing[@]} > 0 )); then
+            gh release upload "$CADDY_RELEASE_TAG" "${missing[@]}" --repo "$repo"
+        fi
+    elif grep -Fxq 'release not found' "$work_dir/release-error"; then
+        gh release create "$CADDY_RELEASE_TAG" "${packages[@]}" --repo "$repo" \
+            --target "$commit" --title "Caddy $CADDY_VERSION ($CADDY_SHORT_COMMIT)" \
+            --notes "Custom Caddy $CADDY_VERSION build from $commit." --latest="$latest"
+    else
+        cat "$work_dir/release-error" >&2
         exit 1
     fi
-
-    echo
-    echo "Publishing release binary artifacts..."
-    echo "  GitHub repo:    $GITHUB_REPO"
-    echo "  Release tag:    $RELEASE_TAG"
-    echo "  Git branch:     $GIT_BRANCH"
-    echo "  Git commit:     $GIT_SHORT"
-    echo "  Artifacts:"
-    printf '%s\n' "$BINARY_ARTIFACTS" | while IFS= read -r FILE; do
-        echo "    $(basename "$FILE")"
-    done
-    echo
-
-    if [ "$RELEASE_EXISTS" -eq 1 ]; then
-        echo "GitHub Release already exists; replacing matching assets..."
-        echo
-
-        printf '%s\n' "$BINARY_ARTIFACTS" | while IFS= read -r FILE; do
-            GH_TOKEN="$GITHUB_PAT" gh release upload "$RELEASE_TAG" \
-                "$FILE" \
-                --repo "$GITHUB_REPO" \
-                --clobber
-        done
-    else
-        echo "Creating GitHub Release..."
-        echo
-
-        # shellcheck disable=SC2086
-        GH_TOKEN="$GITHUB_PAT" gh release create "$RELEASE_TAG" \
-            $(printf '%s\n' "$BINARY_ARTIFACTS") \
-            --repo "$GITHUB_REPO" \
-            --target "$GIT_COMMIT" \
-            --title "Caddy ${CADDY_VERSION}" \
-            --notes "Custom Caddy ${CADDY_VERSION} build with the GES standard plugin set." \
-            --latest
-    fi
-
-    unset GITHUB_PAT
-
-    echo
-    echo "Release binary publication complete:"
-    echo "  GitHub Release: $RELEASE_TAG"
+    printf 'Published GitHub Release %s\n' "$CADDY_RELEASE_TAG"
 }
 
-# -----------------------------------------------------------------------------
-# Arguments
-# -----------------------------------------------------------------------------
-
-while [ "$#" -gt 0 ]; do
+target=
+os=
+arch=
+while (( $# > 0 )); do
     case "$1" in
-        --target)
-            [ "$#" -ge 2 ] || { echo "Error: --target requires a value." >&2; exit 1; }
-            TARGET="$2"
+        --target|--os|--arch)
+            (( $# >= 2 )) && [[ -n "$2" ]] || fail "$1 requires a value."
+            case "$1" in
+                --target) target="$2" ;;
+                --os) os="$2" ;;
+                --arch) arch="$2" ;;
+            esac
             shift 2
             ;;
-        --os)
-            [ "$#" -ge 2 ] || { echo "Error: --os requires a value." >&2; exit 1; }
-            OS="$2"
-            shift 2
-            ;;
-        --arch)
-            [ "$#" -ge 2 ] || { echo "Error: --arch requires a value." >&2; exit 1; }
-            ARCH="$2"
-            shift 2
-            ;;
-        -h|--help)
-            usage
-            exit 0
-            ;;
-        *)
-            echo "Error: unknown argument: $1" >&2
-            echo
-            usage >&2
-            exit 1
-            ;;
+        -h|--help) usage; exit 0 ;;
+        *) fail "Unknown argument: $1" ;;
     esac
 done
 
-case "$TARGET" in
-    image|binary)
-        ;;
-    "")
-        echo "Error: --target is required." >&2
-        echo
-        usage >&2
-        exit 1
-        ;;
-    *)
-        echo "Error: unsupported target: $TARGET" >&2
-        exit 1
-        ;;
-esac
-
-if [ -n "$OS" ]; then
-    case "$OS" in
-        linux|windows)
-            ;;
-        *)
-            echo "Error: unsupported OS: $OS" >&2
-            exit 1
-            ;;
-    esac
-fi
-
-if [ -n "$ARCH" ]; then
-    case "$ARCH" in
-        amd64|arm64)
-            ;;
-        *)
-            echo "Error: unsupported architecture: $ARCH" >&2
-            exit 1
-            ;;
-    esac
-fi
-
-if [ "$TARGET" = "image" ] && { [ -n "$OS" ] || [ -n "$ARCH" ]; }; then
-    echo "Error: --os/--arch are only valid with --target binary." >&2
-    exit 1
-fi
-
-if [ "$TARGET" = "binary" ] && [ -n "$ARCH" ] && [ -z "$OS" ]; then
-    echo "Error: --arch with --target binary requires --os." >&2
-    exit 1
-fi
-
-if [ "$TARGET" = "binary" ] && [ "$OS" = "windows" ] && [ "$ARCH" = "arm64" ]; then
-    echo "Error: Windows binary publication currently supports amd64 only." >&2
-    exit 1
-fi
-
-# -----------------------------------------------------------------------------
-# Prerequisites and repository state
-# -----------------------------------------------------------------------------
-
-require_command git
-require_command grep
-require_command sed
-require_command op
 read_caddy_release
-
-ensure_op_session
-
-case "$TARGET" in
+case "$target" in
     image)
-        require_command skopeo
+        [[ -z "$os$arch" ]] || fail "--os and --arch are only valid for binary packages."
+        command -v skopeo >/dev/null || fail "Install Skopeo to publish images."
         ;;
     binary)
-        require_command gh
+        case "$os/$arch" in
+            /) platforms=(linux-amd64 linux-arm64 windows-amd64) ;;
+            linux/) platforms=(linux-amd64 linux-arm64) ;;
+            linux/amd64|linux/arm64) platforms=("linux-$arch") ;;
+            windows/|windows/amd64) platforms=(windows-amd64) ;;
+            *) fail "Unsupported binary selection: OS=$os ARCH=$arch." ;;
+        esac
+        packages=()
+        for platform in "${platforms[@]}"; do
+            extension=tar.gz
+            [[ "$platform" != windows-amd64 ]] || extension=zip
+            packages+=("caddy-$CADDY_VERSION-$platform.$extension")
+        done
+        command -v gh >/dev/null || fail "Install GitHub CLI to publish releases."
         ;;
+    *) usage >&2; fail "Choose --target image or --target binary." ;;
 esac
 
-git_metadata
-require_clean_tree
-fetch_origin_refs
-warn_if_not_origin_main
+cd "$REPO_DIR"
+commit="$(git rev-parse HEAD)"
+status="$(git status --porcelain)"
+[[ -z "$status" ]] || fail "Publication requires a clean Git working tree."
+set_caddy_release_tag "$commit"
 
-# -----------------------------------------------------------------------------
-# Publish
-# -----------------------------------------------------------------------------
+git fetch --quiet origin '+refs/heads/main:refs/remotes/origin/main'
+main_commit="$(git rev-parse refs/remotes/origin/main)"
+latest=false
+if [[ "$commit" == "$main_commit" ]]; then
+    latest=true
+elif ! git merge-base --is-ancestor "$commit" "$main_commit"; then
+    printf 'Commit %s is outside origin/main. Publish %s anyway? [y/N] ' "$commit" "$CADDY_RELEASE_TAG"
+    read -r answer
+    [[ "$answer" =~ ^([Yy]|[Yy][Ee][Ss])$ ]] || fail "Publication cancelled."
+fi
 
-case "$TARGET" in
-    image)
-        publish_image
-        ;;
-    binary)
-        publish_binaries
-        ;;
+command -v sha256sum >/dev/null || fail "Install sha256sum to verify local artifacts."
+[[ -d dist ]] || fail "Build the stable artifacts before publishing."
+cd dist
+work_dir="$(mktemp -d)"
+trap 'rm -rf -- "$work_dir"' EXIT
+case "$target" in
+    image) publish_image ;;
+    binary) publish_binaries ;;
 esac
