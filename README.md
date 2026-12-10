@@ -1,5 +1,7 @@
 # GES Caddy
 
+<!-- Temporary docs-only check. -->
+
 Custom [Caddy](https://caddyserver.com/) builds used by GES Automation Technology. Docker Buildx uses [xcaddy](https://github.com/caddyserver/xcaddy) to compile a pinned Caddy release with six plugins.
 
 ## Downloads
