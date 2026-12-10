@@ -42,7 +42,7 @@ if release="$(gh release view "$tag" --repo "$repo" --json isDraft,targetCommiti
     fi
 else
     gh release create "$tag" "${packages[@]}" "$work_dir/SHA256SUMS" --repo "$repo" \
-        --target "$GITHUB_SHA" --draft --title "GES Caddy $tag" --notes "$notes"
+        --target "$GITHUB_SHA" --draft --title "Caddy $CADDY_VERSION (${GITHUB_SHA:0:7})" --notes "$notes"
     draft=true
 fi
 
