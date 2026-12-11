@@ -29,7 +29,7 @@ The [Dockerfile](Dockerfile) pins the Caddy source release and these Go modules:
 
 [Renovate](https://github.com/apps/renovate) opens dependency update PRs. Caddy, plugin, and base image updates merge automatically after **Build and verify artifacts** passes. Review GitHub Actions dependency updates manually.
 
-[GitHub Actions](.github/workflows/build.yml) builds all artifacts, smoke-tests the Linux AMD64 binary, and uploads a `caddy-artifacts` bundle with checksums for seven days. Successful builds triggered by changes to build inputs on `main` also publish the three binary archives and their checksums to GitHub Releases and the multi-platform image to GHCR. The newest release updates `latest`. PR builds and manually dispatched runs stop after uploading the bundle.
+[GitHub Actions](.github/workflows/build.yml) completes the required check without compiling when a PR changes only `README.md` or `LICENSE`. Other PRs and manually dispatched runs build all artifacts, smoke-test the Linux AMD64 binary, and upload a `caddy-artifacts` bundle with checksums for seven days. Successful builds triggered by changes to build inputs on `main` also publish the three binary archives and their checksums to GitHub Releases and the multi-platform image to GHCR. The newest release updates `latest`.
 
 For a fresh setup, install the Renovate GitHub App for this repository, enable **Allow auto-merge** in repository settings, and require **Build and verify artifacts** on PRs to `main`. In the Caddy package's **Manage Actions access** settings, grant this repository **Write** access. The publish job uses GitHub's temporary workflow token.
 
